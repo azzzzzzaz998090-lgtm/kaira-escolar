@@ -40,8 +40,7 @@ if not TELEGRAM_BOT_TOKEN:
     sys.exit(1)
 
 if not GEMINI_API_KEY:
-    print("❌ Falta GEMINI_API_KEY")
-    sys.exit(1)
+    print("ℹ️ GEMINI_API_KEY no configurada: KAIRA funcionará en modo local para las funciones disponibles.")
 
 # ============================================================
 # BASES DE DATOS / MOODLE
@@ -114,7 +113,16 @@ def procesar_mensaje(mensaje, hablar_por_voz=False, telegram_user_id=None):
     except Exception as e:
         print("⚠️ Error Moodle:", e)
 
-    # Gemini
+    # Gemini es opcional. Las funciones locales y Moodle deben seguir
+    # disponibles aunque no haya clave o se agote la cuota.
+    if not GEMINI_API_KEY:
+        return (
+            "Puedo ayudarte con las funciones locales de KAIRA, como Moodle, "
+            "tareas, archivos, recordatorios y entregas.\n\n"
+            "Para consultas que requieran IA generativa, el servicio de IA "
+            "no está configurado en este momento."
+        )
+
     try:
         from google import genai
         client = genai.Client(api_key=GEMINI_API_KEY)
@@ -130,7 +138,11 @@ Mensaje del usuario:
         return texto.strip() if texto else "No pude generar una respuesta."
     except Exception as e:
         print("❌ Error Gemini:", e)
-        return "Tuve un problema al procesar tu mensaje. Inténtalo nuevamente."
+        return (
+            "No pude completar la respuesta con IA.\n\n"
+            "Las funciones locales de KAIRA siguen disponibles: Moodle, "
+            "tareas, archivos, recordatorios y entregas."
+        )
 
 # ============================================================
 # CONECTAR CEREBRO Y TELEGRAM

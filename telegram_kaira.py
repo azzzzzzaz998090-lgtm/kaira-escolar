@@ -11129,6 +11129,22 @@ def ejecutar_telegram():
             )
         )
 
+        # Comandos que ya estaban implementados, pero no estaban
+        # registrados en la aplicación de Telegram.
+        app.add_handler(
+            CommandHandler(
+                "solicitar_acceso",
+                comando_solicitar_acceso,
+            )
+        )
+
+        app.add_handler(
+            CommandHandler(
+                "moodle_token",
+                comando_moodle_token,
+            )
+        )
+
         app.add_handler(
             CallbackQueryHandler(
                 contratar_membresia_callback,
