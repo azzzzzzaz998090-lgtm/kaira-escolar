@@ -2818,6 +2818,50 @@ def _nombre_job_resumen(
     )
 
 
+async def comando_examenes(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    """Muestra exámenes realizados, pendientes, en curso y calificaciones."""
+    if not await comprobar_acceso(update):
+        return
+    if not update.message or not update.effective_user:
+        return
+    try:
+        from moodle_kaira import establecer_usuario_telegram, resumen_estado_examenes
+        establecer_usuario_telegram(update.effective_user.id)
+        await update.message.reply_text("🔎 Consultando tus exámenes directamente en Moodle...")
+        respuesta = resumen_estado_examenes()
+        await update.message.reply_text(respuesta)
+    except Exception as error:
+        print("⚠️ Error consultando estado de exámenes:", repr(error))
+        await update.message.reply_text("⚠️ No pude consultar tus exámenes en este momento. Inténtalo de nuevo más tarde.")
+
+
+async def comando_calificaciones(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    """Muestra notas y promedio oficial ponderado por materia desde Moodle."""
+    if not await comprobar_acceso(update):
+        return
+    if not update.message or not update.effective_user:
+        return
+    try:
+        from moodle_kaira import establecer_usuario_telegram, resumen_calificaciones
+        establecer_usuario_telegram(update.effective_user.id)
+        aviso = await update.message.reply_text("📊 Consultando el libro de calificaciones de Moodle...")
+        respuesta = resumen_calificaciones()
+        # Telegram limita los mensajes a 4096 caracteres.
+        bloques = [respuesta[i:i + 3900] for i in range(0, len(respuesta), 3900)] or ["No hay calificaciones disponibles."]
+        await aviso.edit_text(bloques[0])
+        for bloque in bloques[1:]:
+            await update.message.reply_text(bloque)
+    except Exception as error:
+        print("⚠️ Error consultando calificaciones:", repr(error))
+        await update.message.reply_text("⚠️ No pude consultar tus calificaciones. Inténtalo nuevamente más tarde.")
+
+
 async def comando_resumen(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -2970,7 +3014,9 @@ def obtener_mensaje_bienvenida(nombre=""):
         "• ¿Qué tareas tengo atrasadas?\n"
         "• ¿Qué tareas vencen hoy o mañana?\n"
         "• ¿Qué tengo esta semana?\n"
-        "• ¿Cuál es mi próxima entrega?\n\n"
+        "• ¿Cuál es mi próxima entrega?\n"
+        "• /examenes — ver realizados, pendientes y en curso.\n"
+        "• /calificaciones — ver notas y promedio oficial por materia.\n\n"
         "⏰ RECORDATORIOS\n"
         "• Recuérdame mañana a las 7 estudiar.\n"
         "• ¿Qué recordatorios tengo?\n"
@@ -10974,6 +11020,20 @@ def ejecutar_telegram():
             CommandHandler(
                 "resumen",
                 comando_resumen,
+            )
+        )
+
+        app.add_handler(
+            CommandHandler(
+                "examenes",
+                comando_examenes,
+            )
+        )
+
+        app.add_handler(
+            CommandHandler(
+                "calificaciones",
+                comando_calificaciones,
             )
         )
 

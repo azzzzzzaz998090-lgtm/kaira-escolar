@@ -2625,6 +2625,325 @@ def resumen_examenes_proximos(dias=7):
 
 
 # =========================================================
+# ESTADO DE EXÁMENES: REALIZADOS, PENDIENTES Y CALIFICACIONES
+# =========================================================
+
+def obtener_estado_examenes():
+    """Consulta el estado real de los quizzes del usuario autenticado.
+
+    Utiliza exclusivamente servicios web de Moodle. No usa IA.
+    Requiere que el token tenga permisos para consultar intentos y notas.
+    """
+    cursos = obtener_cursos()
+    if not isinstance(cursos, list):
+        return cursos if isinstance(cursos, dict) else {"error": "No pude consultar tus cursos."}
+
+    courseids = [c.get("id") for c in cursos if isinstance(c, dict) and c.get("id")]
+    if not courseids:
+        return {"realizados": [], "pendientes": [], "en_curso": [], "sin_calificar": [], "total": 0}
+
+    info = obtener_info_moodle()
+    if not isinstance(info, dict) or not info.get("userid"):
+        return info if isinstance(info, dict) else {"error": "No pude identificar tu usuario de Moodle."}
+    userid = int(info["userid"])
+
+    datos = moodle_api("mod_quiz_get_quizzes_by_courses", {"courseids": courseids})
+    if not isinstance(datos, dict) or datos.get("error"):
+        return datos if isinstance(datos, dict) else {"error": "Moodle devolvió una respuesta inesperada."}
+
+    quizzes = datos.get("quizzes", [])
+    if not isinstance(quizzes, list):
+        return {"error": "Moodle no devolvió la lista de exámenes."}
+
+    cursos_por_id = {c.get("id"): c.get("fullname", "Curso sin nombre") for c in cursos if isinstance(c, dict)}
+    ahora = int(time.time())
+    resultado = {"realizados": [], "pendientes": [], "en_curso": [], "sin_calificar": [], "total": 0}
+    errores_servicio = []
+
+    for quiz in quizzes:
+        if not isinstance(quiz, dict) or not quiz.get("id"):
+            continue
+        quizid = int(quiz["id"])
+        curso = cursos_por_id.get(quiz.get("course"), quiz.get("coursefullname", "Curso desconocido"))
+
+        intentos_resp = moodle_api("mod_quiz_get_user_attempts", {
+            "quizid": quizid,
+            "userid": userid,
+            "status": "all",
+            "includepreviews": 0,
+        })
+        if not isinstance(intentos_resp, dict) or intentos_resp.get("error"):
+            msg = intentos_resp.get("error", "Servicio de intentos no disponible") if isinstance(intentos_resp, dict) else "Respuesta inválida de intentos"
+            errores_servicio.append(msg)
+            continue
+
+        intentos = intentos_resp.get("attempts", [])
+        if not isinstance(intentos, list):
+            intentos = []
+        intentos = [a for a in intentos if isinstance(a, dict) and not a.get("preview", False)]
+        terminados = [a for a in intentos if a.get("state") == "finished" or int(a.get("timefinish") or 0) > 0]
+        activos = [a for a in intentos if a.get("state") == "inprogress"]
+
+        item = {
+            "id": quizid,
+            "nombre": quiz.get("name", "Examen"),
+            "curso": curso,
+            "timeopen": int(quiz.get("timeopen") or 0),
+            "timeclose": int(quiz.get("timeclose") or 0),
+            "intentos_realizados": len(terminados),
+            "intentos_permitidos": quiz.get("attempts"),
+            "estado": "pendiente",
+            "calificacion": None,
+            "calificacion_maxima": quiz.get("grade"),
+            "fecha_intento": None,
+        }
+
+        if terminados:
+            ultimo = max(terminados, key=lambda a: int(a.get("timefinish") or a.get("timestart") or 0))
+            item["estado"] = "realizado"
+            item["fecha_intento"] = int(ultimo.get("timefinish") or 0) or None
+            # La nota global del cuestionario es la fuente de verdad para la calificación final.
+            nota_resp = moodle_api("mod_quiz_get_user_best_grade", {"quizid": quizid, "userid": userid})
+            if isinstance(nota_resp, dict) and not nota_resp.get("error"):
+                item["calificacion"] = nota_resp.get("grade")
+            if item["calificacion"] is None:
+                resultado["sin_calificar"].append(item)
+            resultado["realizados"].append(item)
+        elif activos:
+            item["estado"] = "en_curso"
+            resultado["en_curso"].append(item)
+        else:
+            cierre = item["timeclose"]
+            apertura = item["timeopen"]
+            # Se considera pendiente si todavía no ha cerrado; incluye los que abrirán después.
+            if not cierre or cierre >= ahora:
+                item["estado"] = "pendiente"
+                resultado["pendientes"].append(item)
+
+    resultado["total"] = sum(len(resultado[k]) for k in ("realizados", "pendientes", "en_curso"))
+    if errores_servicio and not any(resultado[k] for k in ("realizados", "pendientes", "en_curso")):
+        return {"error": "Moodle no permitió consultar los intentos de los exámenes. Verifica que el token tenga habilitados mod_quiz_get_user_attempts y mod_quiz_get_user_best_grade.", "detalle": errores_servicio[0]}
+    return resultado
+
+
+def resumen_estado_examenes():
+    """Genera un resumen legible del estado de exámenes, sin IA."""
+    datos = obtener_estado_examenes()
+    if not isinstance(datos, dict) or datos.get("error"):
+        return datos.get("error", "No pude consultar los exámenes en Moodle.") if isinstance(datos, dict) else "No pude consultar los exámenes en Moodle."
+
+    lineas = ["📝 ESTADO DE TUS EXÁMENES", ""]
+    lineas.append(f"✅ Realizados: {len(datos['realizados'])}")
+    lineas.append(f"🕒 En curso: {len(datos['en_curso'])}")
+    lineas.append(f"📌 Pendientes: {len(datos['pendientes'])}")
+    lineas.append("")
+
+    for titulo, clave in (("✅ REALIZADOS", "realizados"), ("🕒 EN CURSO", "en_curso"), ("📌 PENDIENTES", "pendientes")):
+        elementos = datos.get(clave, [])
+        if not elementos:
+            continue
+        lineas.append(titulo)
+        for item in elementos:
+            linea = f"• {item['nombre']}\n  📚 {item['curso']}"
+            if clave == "realizados":
+                if item.get("calificacion") is not None:
+                    linea += f"\n  🏅 Calificación: {item['calificacion']} / {item.get('calificacion_maxima') or '—'}"
+                else:
+                    linea += "\n  ⏳ Calificación: pendiente de publicar"
+            elif clave == "pendientes":
+                if item.get("timeopen") and item["timeopen"] > int(time.time()):
+                    linea += f"\n  📅 Abre: {formatear_fecha(item['timeopen'])}"
+                if item.get("timeclose"):
+                    linea += f"\n  ⏰ Cierra: {formatear_fecha(item['timeclose'])}"
+            lineas.append(linea)
+        lineas.append("")
+
+    if not datos["realizados"] and not datos["pendientes"] and not datos["en_curso"]:
+        lineas.append("No se encontraron exámenes en tus cursos.")
+    return "\n".join(lineas).strip()
+
+
+# =========================================================
+# CALIFICACIONES Y PROMEDIO OFICIAL DEL CURSO
+# =========================================================
+
+def _numero_calificacion(valor):
+    """Convierte valores numéricos de Moodle sin convertir vacíos en cero."""
+    if valor is None or valor == "":
+        return None
+    try:
+        return float(valor)
+    except (TypeError, ValueError):
+        return None
+
+
+def obtener_calificaciones_curso(courseid):
+    """Obtiene las notas del libro de calificaciones de Moodle.
+
+    Consulta el reporte oficial del usuario. La nota final del curso se toma
+    del ítem de tipo 'course' calculado por Moodle, respetando ponderaciones,
+    categorías, exclusiones y reglas configuradas por el docente.
+    """
+    try:
+        courseid = int(courseid)
+    except (TypeError, ValueError):
+        return {"error": "El identificador del curso no es válido."}
+
+    info = obtener_info_moodle()
+    if not isinstance(info, dict) or not info.get("userid"):
+        return info if isinstance(info, dict) else {"error": "No pude identificar tu usuario Moodle."}
+
+    userid = int(info["userid"])
+    respuesta = moodle_api(
+        "gradereport_user_get_grade_items",
+        {"courseid": courseid, "userid": userid},
+    )
+    if not isinstance(respuesta, dict) or respuesta.get("error"):
+        detalle = respuesta.get("error", "Respuesta no válida de Moodle") if isinstance(respuesta, dict) else "Respuesta no válida de Moodle"
+        return {
+            "error": "Moodle no permitió consultar el libro de calificaciones. Verifica que el servicio gradereport_user_get_grade_items esté habilitado para tu token.",
+            "detalle": detalle,
+        }
+
+    # La respuesta del servicio contiene usergrades[0].gradeitems.
+    usergrades = respuesta.get("usergrades") or []
+    if isinstance(usergrades, dict):
+        usergrades = [usergrades]
+    registro = next(
+        (u for u in usergrades if isinstance(u, dict) and int(u.get("userid") or userid) == userid),
+        usergrades[0] if usergrades and isinstance(usergrades[0], dict) else {},
+    )
+    gradeitems = registro.get("gradeitems") or respuesta.get("gradeitems") or []
+    if not isinstance(gradeitems, list):
+        gradeitems = []
+
+    actividades = []
+    nota_final = None
+    porcentaje_final = None
+    nota_maxima_final = None
+    fecha_calculo = None
+
+    for grade in gradeitems:
+        if not isinstance(grade, dict):
+            continue
+        itemtype = str(grade.get("itemtype") or "").lower()
+        nombre = grade.get("itemname") or grade.get("name") or (
+            "Calificación final del curso" if itemtype == "course" else "Actividad"
+        )
+        grade_value = _numero_calificacion(grade.get("grade"))
+        grade_max = _numero_calificacion(grade.get("grademax"))
+        porcentaje = _numero_calificacion(grade.get("percentage"))
+        if porcentaje is None:
+            porcentaje = _numero_calificacion(grade.get("percentageformatted"))
+        if porcentaje is None and grade_value is not None and grade_max not in (None, 0):
+            porcentaje = (grade_value / grade_max) * 100
+
+        item = {
+            "nombre": str(nombre),
+            "tipo": itemtype or str(grade.get("itemmodule") or "actividad"),
+            "calificacion": grade_value,
+            "maxima": grade_max,
+            "porcentaje": porcentaje,
+            "calificacion_formateada": grade.get("gradeformatted"),
+            "porcentaje_formateado": grade.get("percentageformatted"),
+            "peso": grade.get("weightformatted") or grade.get("weight"),
+            "contribucion": grade.get("contributiontocoursetotal"),
+            "oculta": bool(grade.get("gradeishidden") or grade.get("hidden")),
+            "sin_calificar": grade_value is None,
+        }
+        if itemtype == "course":
+            nota_final = grade_value
+            porcentaje_final = porcentaje
+            nota_maxima_final = grade_max
+            fecha_calculo = grade.get("gradedategraded") or grade.get("dategraded")
+            # Si Moodle entrega valores formateados, conservarlos como fuente visual.
+            item["es_final"] = True
+        else:
+            item["es_final"] = False
+            actividades.append(item)
+
+    return {
+        "courseid": courseid,
+        "userid": userid,
+        "actividades": actividades,
+        "nota_final": nota_final,
+        "porcentaje_final": porcentaje_final,
+        "nota_maxima_final": nota_maxima_final,
+        "nota_final_formateada": next((g.get("gradeformatted") for g in gradeitems if isinstance(g, dict) and str(g.get("itemtype") or "").lower() == "course"), None),
+        "porcentaje_final_formateado": next((g.get("percentageformatted") for g in gradeitems if isinstance(g, dict) and str(g.get("itemtype") or "").lower() == "course"), None),
+        "fecha_calculo": fecha_calculo,
+        "provisional": any(a["sin_calificar"] and not a["oculta"] for a in actividades),
+        "fuente": "Moodle gradebook",
+    }
+
+
+def obtener_calificaciones_todos_cursos():
+    """Obtiene calificaciones oficiales de cada curso inscrito."""
+    cursos = obtener_cursos()
+    if not isinstance(cursos, list):
+        return cursos if isinstance(cursos, dict) else {"error": "No pude consultar tus cursos."}
+
+    resultado = []
+    errores = []
+    for curso in cursos:
+        if not isinstance(curso, dict) or not curso.get("id"):
+            continue
+        notas = obtener_calificaciones_curso(curso["id"])
+        if isinstance(notas, dict) and notas.get("error"):
+            errores.append({"curso": curso.get("fullname", "Curso"), "error": notas["error"], "detalle": notas.get("detalle")})
+            continue
+        notas["curso"] = curso.get("fullname", "Curso sin nombre")
+        resultado.append(notas)
+    return {"cursos": resultado, "errores": errores, "total": len(resultado)}
+
+
+def resumen_calificaciones():
+    """Texto compacto con notas individuales y promedio oficial de Moodle."""
+    datos = obtener_calificaciones_todos_cursos()
+    if not isinstance(datos, dict) or datos.get("error"):
+        return datos.get("error", "No pude consultar las calificaciones.") if isinstance(datos, dict) else "No pude consultar las calificaciones."
+
+    lineas = ["📊 CALIFICACIONES Y PROMEDIO POR MATERIA", ""]
+    if not datos["cursos"]:
+        lineas.append("No se pudieron recuperar calificaciones. Revisa los permisos del servicio web de Moodle.")
+
+    for curso in datos["cursos"]:
+        lineas.append(f"🎓 {curso['curso']}")
+        if curso.get("nota_final_formateada"):
+            final_txt = curso["nota_final_formateada"]
+        elif curso.get("nota_final") is not None:
+            final_txt = f"{curso['nota_final']:g} / {curso.get('nota_maxima_final') or '—'}"
+        elif curso.get("porcentaje_final") is not None:
+            final_txt = f"{curso['porcentaje_final']:.2f}%"
+        else:
+            final_txt = "Aún no publicada por Moodle"
+        lineas.append(f"🏁 Calificación final oficial: {final_txt}")
+        if curso.get("provisional"):
+            lineas.append("⏳ Hay actividades sin calificar; revisa el desglose. El total mostrado es el que Moodle tenga calculado hasta ahora.")
+        if curso.get("actividades"):
+            lineas.append("Actividades:")
+            for actividad in curso["actividades"]:
+                if actividad["oculta"]:
+                    nota = "Oculta por el docente"
+                elif actividad["sin_calificar"]:
+                    nota = "Pendiente de calificación"
+                elif actividad.get("calificacion_formateada"):
+                    nota = actividad["calificacion_formateada"]
+                else:
+                    nota = f"{actividad['calificacion']:g} / {actividad.get('maxima') or '—'}"
+                peso = f" · Peso: {actividad['peso']}" if actividad.get("peso") not in (None, "") else ""
+                lineas.append(f"• {actividad['nombre']}: {nota}{peso}")
+        lineas.append("")
+
+    if datos.get("errores"):
+        lineas.append("⚠️ No se pudieron consultar algunas materias:")
+        for error in datos["errores"]:
+            lineas.append(f"• {error['curso']}: {error['error']}")
+    lineas.append("ℹ️ Las ponderaciones y el promedio final se toman del libro de calificaciones de Moodle; KAIRA no inventa ni sustituye notas.")
+    return "\n".join(lineas).strip()
+
+
+# =========================================================
 # RESUMEN ACADÉMICO DIARIO
 # =========================================================
 
