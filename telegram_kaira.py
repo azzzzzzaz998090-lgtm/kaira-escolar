@@ -10219,6 +10219,12 @@ async def recibir_mensaje(
     if not await comprobar_acceso(update):
         return
 
+    # Fijar el Telegram ID en el contexto de esta actualización. Así,
+    # las llamadas síncronas ejecutadas con asyncio.to_thread heredan
+    # la cuenta correcta y no dependen de un contexto anterior.
+    if update.effective_user:
+        preparar_usuario_moodle(update.effective_user.id)
+
     # Si el usuario está en el flujo de vinculación de Moodle,
     # este mensaje debe ser atendido por ese flujo y no pasar
     # al cerebro general.
