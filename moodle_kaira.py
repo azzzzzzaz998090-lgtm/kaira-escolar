@@ -609,10 +609,32 @@ def moodle_api(
 # =========================================================
 
 def obtener_info_moodle():
+    """Obtiene y valida la identidad Moodle asociada al token actual.
 
-    return moodle_api(
-        "core_webservice_get_site_info"
-    )
+    Conserva el error real de Moodle para poder diagnosticar tokens,
+    servicios web deshabilitados o problemas de conexión.
+    """
+    info = moodle_api("core_webservice_get_site_info")
+
+    if not isinstance(info, dict):
+        return {
+            "error": "Moodle devolvió una respuesta inesperada al consultar la cuenta."
+        }
+
+    if info.get("error"):
+        return info
+
+    if info.get("userid") is None:
+        return {
+            "error": (
+                "Moodle respondió, pero no devolvió el identificador del usuario. "
+                "Verifica que el token pertenezca a tu cuenta y que el servicio "
+                "moodle_mobile_app esté habilitado."
+            ),
+            "respuesta_moodle": info,
+        }
+
+    return info
 
 
 # =========================================================
@@ -1790,36 +1812,49 @@ def obtener_estado_entrega(
 
 
 def obtener_tareas_atrasadas():
-
-    datos = obtener_tareas()
-
-    if not isinstance(
-        datos,
-        dict
-    ):
-        return datos
-
-    cursos = datos.get(
-        "courses",
-        []
-    )
-
-    # Identificar al usuario actual.
+    # Consultar la identidad una sola vez y reutilizarla para obtener
+    # los cursos. Antes se consultaba primero obtener_tareas() y después
+    # se volvía a pedir la identidad; un fallo transitorio en esa segunda
+    # petición provocaba el mensaje "No pude identificar tu usuario".
     info = obtener_info_moodle()
-
-    if not isinstance(
-        info,
-        dict
-    ) or "userid" not in info:
-
+    if not isinstance(info, dict) or info.get("userid") is None:
+        detalle = info.get("error") if isinstance(info, dict) else None
         return {
-            "error":
-                "No pude identificar tu usuario de Moodle."
+            "error": detalle or "No pude identificar tu usuario de Moodle."
         }
 
-    userid = info[
-        "userid"
+    userid = info["userid"]
+    cursos = moodle_api(
+        "core_enrol_get_users_courses",
+        {"userid": userid}
+    )
+    if not isinstance(cursos, list):
+        if isinstance(cursos, dict) and cursos.get("error"):
+            return cursos
+        return {"error": "Moodle no devolvió la lista de cursos de tu cuenta."}
+
+    courseids = [
+        curso.get("id") for curso in cursos
+        if isinstance(curso, dict) and curso.get("id") is not None
     ]
+    if not courseids:
+        return []
+
+    datos = moodle_api(
+        "mod_assign_get_assignments",
+        {"courseids": courseids}
+    )
+    if not isinstance(datos, dict):
+        if isinstance(datos, list) and not datos:
+            return []
+        return datos if isinstance(datos, dict) else {
+            "error": "Moodle devolvió una respuesta inesperada al consultar las tareas."
+        }
+
+    if datos.get("error"):
+        return datos
+
+    cursos = datos.get("courses", [])
 
     ahora = int(
         time.time()
